@@ -157,6 +157,25 @@ pub fn get_system_service<'j>(
     call_method_string_arg_ret_object(env, subject, "getSystemService", name)
 }
 
+/// Read an `AudioManager` property (`AudioManager.getProperty`); a property the
+/// device does not state reads as a null string.
+pub fn get_property<'j>(
+    env: &mut Env<'j>,
+    subject: &JObject<'j>,
+    name: &str,
+) -> JResult<JString<'j>> {
+    let name_str = env.new_string(name)?;
+    let obj = env
+        .call_method(
+            subject,
+            jni::jni_str!("getProperty"),
+            jni::jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
+            &[(&name_str).into()],
+        )?
+        .l()?;
+    Ok(unsafe { JString::from_raw(env, obj.into_raw()) })
+}
+
 /// Read an Android system property
 pub fn get_system_property<'j>(
     env: &mut Env<'j>,

@@ -650,18 +650,34 @@ impl DeviceTrait for Device {
         Ok(config)
     }
 
+    /// The heuristics' choice of channels and format, at the rate the device's
+    /// primary output runs at where a configuration of that choice takes it:
+    /// a stream at another rate is resampled and never reaches the
+    /// low-latency path.
     fn default_output_config(&self) -> Result<SupportedStreamConfig, Error> {
         let mut configs: Vec<_> = self.supported_output_configs()?.collect();
         configs.sort_by(|a, b| b.cmp_default_heuristics(a));
-        let range = configs.into_iter().next().ok_or_else(|| {
+        let best = configs.first().cloned().ok_or_else(|| {
             Error::with_message(
                 ErrorKind::UnsupportedConfig,
                 "No supported output configuration",
             )
         })?;
-        let config = range
+        let native = AudioManager::get_output_sample_rate()
+            .ok()
+            .and_then(|rate| u32::try_from(rate).ok());
+        if let Some(rate) = native {
+            if let Some(range) = configs.into_iter().find(|range| {
+                range.channels() == best.channels()
+                    && range.sample_format() == best.sample_format()
+                    && range.contains_rate(rate)
+            }) {
+                return Ok(range.with_sample_rate(rate));
+            }
+        }
+        let config = best
             .try_with_standard_sample_rate()
-            .unwrap_or_else(|| range.with_max_sample_rate());
+            .unwrap_or_else(|| best.with_max_sample_rate());
         Ok(config)
     }
 
