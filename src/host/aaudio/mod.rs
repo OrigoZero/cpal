@@ -19,7 +19,7 @@ use crate::{
     BufferSize, ChannelCount, Data, DeviceDescription, DeviceDescriptionBuilder, DeviceDirection,
     DeviceId, DeviceType, Error, ErrorKind, FrameCount, InputCallbackInfo, InputStreamTimestamp,
     InterfaceType, OutputCallbackInfo, OutputStreamTimestamp, ResultExt, SampleFormat, SampleRate,
-    StreamConfig, StreamInstant, SupportedBufferSize, SupportedStreamConfig,
+    SizedSample, StreamConfig, StreamInstant, SupportedBufferSize, SupportedStreamConfig,
     SupportedStreamConfigRange,
 };
 
@@ -402,12 +402,17 @@ fn build_output_stream<D, E>(
     error_callback: E,
     builder: ndk::audio::AudioStreamBuilder,
     sample_format: SampleFormat,
+    mode: Option<PerformanceMode>,
 ) -> Result<Stream, Error>
 where
     D: FnMut(&mut Data, &OutputCallbackInfo) + Send + 'static,
     E: FnMut(Error) + Send + 'static,
 {
     let builder = configure_for_device(builder, device, config);
+    let builder = match mode {
+        Some(mode) => builder.performance_mode(mode.into()),
+        None => builder,
+    };
     let channel_count = config.channels as i32;
     let sample_rate = config.sample_rate;
     let tune_dynamically = config.buffer_size == BufferSize::Default;
@@ -421,8 +426,9 @@ where
     let error_callback_for_xrun = error_callback.clone();
     let last_xrun_count = Arc::new(AtomicI32::new(0));
 
+    // A stream that asks for a mode other than low latency was not denied it.
     #[cfg(feature = "realtime")]
-    let mut rt_checked = false;
+    let mut rt_checked = mode.is_some_and(|mode| mode != PerformanceMode::LowLatency);
     #[cfg(feature = "realtime")]
     let error_callback_for_rt = error_callback.clone();
 
@@ -718,6 +724,62 @@ impl DeviceTrait for Device {
         D: FnMut(&mut Data, &OutputCallbackInfo) + Send + 'static,
         E: FnMut(Error) + Send + 'static,
     {
+        self.build_output_stream_raw_with_performance_mode(
+            config,
+            sample_format,
+            None,
+            data_callback,
+            error_callback,
+        )
+    }
+}
+
+impl Device {
+    /// Open an output stream that asks AAudio for `mode`, the way
+    /// [`DeviceTrait::build_output_stream`] opens one with the mode the build's
+    /// features choose (`LowLatency` with `realtime`, AAudio's default without).
+    ///
+    /// AAudio takes the mode as a request: [`Stream::performance_mode`] states
+    /// the mode the opened stream runs in.
+    pub fn build_output_stream_with_performance_mode<T, D, E>(
+        &self,
+        config: StreamConfig,
+        mode: PerformanceMode,
+        mut data_callback: D,
+        error_callback: E,
+    ) -> Result<Stream, Error>
+    where
+        T: SizedSample,
+        D: FnMut(&mut [T], &OutputCallbackInfo) + Send + 'static,
+        E: FnMut(Error) + Send + 'static,
+    {
+        self.build_output_stream_raw_with_performance_mode(
+            config,
+            T::FORMAT,
+            Some(mode),
+            move |data, info| {
+                data_callback(
+                    data.as_slice_mut()
+                        .expect("host supplied incorrect sample type"),
+                    info,
+                )
+            },
+            error_callback,
+        )
+    }
+
+    fn build_output_stream_raw_with_performance_mode<D, E>(
+        &self,
+        config: StreamConfig,
+        sample_format: SampleFormat,
+        mode: Option<PerformanceMode>,
+        data_callback: D,
+        error_callback: E,
+    ) -> Result<Stream, Error>
+    where
+        D: FnMut(&mut Data, &OutputCallbackInfo) + Send + 'static,
+        E: FnMut(Error) + Send + 'static,
+    {
         crate::validate_stream_config(&config)?;
         if config.sample_rate > i32::MAX as u32 {
             return Err(Error::with_message(
@@ -750,7 +812,52 @@ impl DeviceTrait for Device {
             error_callback,
             builder,
             sample_format,
+            mode,
         )
+    }
+}
+
+/// The latency an AAudio stream asks the platform for
+/// (`AAudioStreamBuilder_setPerformanceMode`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PerformanceMode {
+    /// AAudio's default: no preference between latency and power.
+    #[default]
+    None,
+    /// Larger buffers, fewer wakeups, more latency.
+    PowerSaving,
+    /// The smallest latency the device offers, on its fast path where it has one.
+    LowLatency,
+}
+
+impl From<PerformanceMode> for ndk::audio::AudioPerformanceMode {
+    fn from(mode: PerformanceMode) -> Self {
+        match mode {
+            PerformanceMode::None => Self::None,
+            PerformanceMode::PowerSaving => Self::PowerSaving,
+            PerformanceMode::LowLatency => Self::LowLatency,
+        }
+    }
+}
+
+impl From<ndk::audio::AudioPerformanceMode> for PerformanceMode {
+    fn from(mode: ndk::audio::AudioPerformanceMode) -> Self {
+        match mode {
+            ndk::audio::AudioPerformanceMode::PowerSaving => Self::PowerSaving,
+            ndk::audio::AudioPerformanceMode::LowLatency => Self::LowLatency,
+            _ => Self::None,
+        }
+    }
+}
+
+impl Stream {
+    /// The performance mode the opened stream runs in, which can differ from
+    /// the one asked for (`AAudioStream_getPerformanceMode`).
+    pub fn performance_mode(&self) -> Result<PerformanceMode, Error> {
+        let stream = self.inner.lock().map_err(|_| {
+            Error::with_message(ErrorKind::StreamInvalidated, "Stream lock poisoned")
+        })?;
+        Ok(stream.performance_mode().into())
     }
 }
 

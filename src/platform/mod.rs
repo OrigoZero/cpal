@@ -919,6 +919,11 @@ mod platform_impl {
 #[cfg(target_os = "android")]
 mod platform_impl {
     use crate::host::aaudio::Host as AAudioHost;
+    #[cfg_attr(docsrs, doc(cfg(target_os = "android")))]
+    pub use crate::host::aaudio::{
+        Device as AAudioDevice, PerformanceMode as AAudioPerformanceMode,
+        Stream as AAudioStream,
+    };
     impl_platform_host!(
         AAudio => AAudioHost,
         #[cfg(feature = "custom")] Custom => super::CustomHost
