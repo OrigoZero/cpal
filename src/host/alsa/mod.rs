@@ -107,21 +107,26 @@ impl HostTrait for Host {
     type Devices = Devices;
     type Device = Device;
 
+    /// Whether the ALSA library is loaded. A build whose `alsa-sys` loads
+    /// libasound at run time (its `dlopen` feature) answers `false` on a system
+    /// without it, and the host then holds no devices.
     fn is_available() -> bool {
-        // Assume ALSA is always available on Linux and BSD.
-        true
+        alsa_sys::is_available()
     }
 
     fn devices(&self) -> Result<Self::Devices, DevicesError> {
+        if !Self::is_available() {
+            return Ok(Vec::new().into_iter());
+        }
         self.enumerate_devices()
     }
 
     fn default_input_device(&self) -> Option<Self::Device> {
-        Some(Device::default())
+        Self::is_available().then(Device::default)
     }
 
     fn default_output_device(&self) -> Option<Self::Device> {
-        Some(Device::default())
+        Self::is_available().then(Device::default)
     }
 }
 
@@ -134,6 +139,10 @@ pub(super) struct AlsaContext;
 
 impl AlsaContext {
     fn new() -> Result<Self, alsa::Error> {
+        // Without the ALSA library there is no configuration to hold.
+        if !alsa_sys::is_available() {
+            return Ok(Self);
+        }
         // Initialize global ALSA config cache on first context creation.
         if ALSA_CONTEXT_COUNT.fetch_add(1, Ordering::SeqCst) == 0 {
             alsa::config::update()?;
@@ -144,6 +153,9 @@ impl AlsaContext {
 
 impl Drop for AlsaContext {
     fn drop(&mut self) {
+        if !alsa_sys::is_available() {
+            return;
+        }
         // Free the global ALSA config cache when the last context is dropped.
         if ALSA_CONTEXT_COUNT.fetch_sub(1, Ordering::SeqCst) == 1 {
             let _ = alsa::config::update_free_global();
@@ -352,6 +364,9 @@ impl Device {
             }
         }
 
+        if !alsa_sys::is_available() {
+            return Err(BuildStreamError::DeviceNotAvailable);
+        }
         let handle = match alsa::pcm::PCM::new(&self.pcm_id, stream_type, true)
             .map_err(|e| (e, e.errno()))
         {
@@ -453,6 +468,9 @@ impl Device {
         &self,
         stream_t: alsa::Direction,
     ) -> Result<VecIntoIter<SupportedStreamConfigRange>, SupportedStreamConfigsError> {
+        if !alsa_sys::is_available() {
+            return Err(SupportedStreamConfigsError::DeviceNotAvailable);
+        }
         let pcm =
             match alsa::pcm::PCM::new(&self.pcm_id, stream_t, true).map_err(|e| (e, e.errno())) {
                 Err((_, libc::ENOENT))
