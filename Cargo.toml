@@ -202,4 +202,4 @@ targets = [
 # alsa-sys from OrigoZero/alsa-sys, branch `zero`: `is_available()` and the
 # `dlopen` feature, which loads libasound.so.2 on first use.
 [patch.crates-io]
-alsa-sys = { git = "https://github.com/OrigoZero/alsa-sys", rev = "7b8c5f558eb18392e69f29b09b227670ee285ed8" }
+alsa-sys = { git = "https://github.com/OrigoZero/alsa-sys", rev = "7b940cb4b602a6582ee8147662136dbc3fd7a49a" }
