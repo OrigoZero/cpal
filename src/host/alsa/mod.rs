@@ -3,7 +3,6 @@
 //! Default backend on Linux and BSD systems.
 
 extern crate alsa;
-#[cfg(feature = "realtime")]
 extern crate alsa_sys;
 extern crate libc;
 
@@ -96,6 +95,9 @@ const DEFAULT_PERIODS: alsa::pcm::Frames = 2;
 static ALSA_OPEN_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn open_pcm(pcm_id: &str, direction: alsa::Direction) -> Result<alsa::pcm::PCM, Error> {
+    if !alsa_sys::is_available() {
+        return Err(ErrorKind::DeviceNotAvailable.into());
+    }
     let _guard = ALSA_OPEN_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     alsa::pcm::PCM::new(pcm_id, direction, true).map_err(|e| {
         let e = Error::from(e);
@@ -152,12 +154,17 @@ impl HostTrait for Host {
     type Devices = Devices;
     type Device = Device;
 
+    /// Whether the ALSA library is loaded. A build whose `alsa-sys` loads
+    /// libasound at run time (its `dlopen` feature) answers `false` on a system
+    /// without it, and the host then holds no devices.
     fn is_available() -> bool {
-        // Assume ALSA is always available on Linux and BSD.
-        true
+        alsa_sys::is_available()
     }
 
     fn devices(&self) -> Result<Self::Devices, Error> {
+        if !Self::is_available() {
+            return Ok(Vec::new().into_iter());
+        }
         self.enumerate_devices()
     }
 
@@ -169,11 +176,11 @@ impl HostTrait for Host {
     }
 
     fn default_input_device(&self) -> Option<Self::Device> {
-        Some(self.default_device())
+        Self::is_available().then(|| self.default_device())
     }
 
     fn default_output_device(&self) -> Option<Self::Device> {
-        Some(self.default_device())
+        Self::is_available().then(|| self.default_device())
     }
 }
 
@@ -186,6 +193,10 @@ pub(super) struct AlsaContext;
 
 impl AlsaContext {
     fn new() -> Result<Self, alsa::Error> {
+        // Without the ALSA library there is no configuration to hold.
+        if !alsa_sys::is_available() {
+            return Ok(Self);
+        }
         let mut count = ALSA_CONTEXT_COUNT.lock().unwrap_or_else(|e| e.into_inner());
         if *count == 0 {
             alsa::config::update()?;
@@ -197,6 +208,9 @@ impl AlsaContext {
 
 impl Drop for AlsaContext {
     fn drop(&mut self) {
+        if !alsa_sys::is_available() {
+            return;
+        }
         let mut count = ALSA_CONTEXT_COUNT.lock().unwrap_or_else(|e| e.into_inner());
         *count = count.saturating_sub(1);
         if *count == 0 {
